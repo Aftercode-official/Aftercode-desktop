@@ -1,6 +1,6 @@
-# NitroBolt Desktop
+# Aftercode Desktop
 
-NitroBolt as a desktop app. A fork of the TurboWarp Desktop app.
+Aftercode as a desktop app. A fork of the TurboWarp Desktop app.
 
 If you're looking for downloads, checkout the [releases](https://desktop.nitrobolt.org/).
 
