@@ -1,6 +1,6 @@
-const PLATFORM_NAME = 'NitroBolt';
-const APP_NAME = 'NitroBolt Desktop';
-const PACKAGER_NAME = 'NitroBolt Packager';
+const PLATFORM_NAME = 'Aftercode';
+const APP_NAME = 'Aftercode Desktop';
+const PACKAGER_NAME = 'Aftercode Packager';
 
 module.exports = {
   PLATFORM_NAME,
