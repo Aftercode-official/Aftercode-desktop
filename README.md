@@ -128,7 +128,7 @@ You can *usually* package cross-platform (i.e. Linux can build for Windows), but
 
 ## Advanced customizations
 
-NitroBolt Desktop lets you configure custom JS and CSS without rebuilding the app.
+Aftercode Desktop lets you configure custom JS and CSS without rebuilding the app.
 
 Find NitroBolt Desktop's data path by using the list below or by clicking "?" in the top right corner, then "Desktop Settings", then "Open User Data", then opening the highlighted folder, or refer to this list:
 
