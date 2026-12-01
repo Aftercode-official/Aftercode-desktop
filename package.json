@@ -45,7 +45,7 @@
     "postcss-import": "^14.0.0",
     "postcss-loader": "^4.2.0",
     "postcss-simple-vars": "^6.0.3",
-    "scratch-gui": "github:Aftercode-official/aftercode-editor#main",
+    "scratch-gui": "file:./aftercode-editor",
     "scratch-render-fonts": "github:TurboWarp/scratch-render-fonts#master",
     "style-loader": "^0.23.0",
     "url-loader": "^4.1.1",
@@ -61,6 +61,7 @@
     "onlyBuiltDependencies": [
       "core-js",
       "electron-winstaller",
+      "scratch-blocks",
       "scratch-gui",
       "scratch-l10n"
     ]

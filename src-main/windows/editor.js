@@ -4,6 +4,7 @@ const path = require('path');
 const nodeURL = require('url');
 const zlib = require('zlib');
 const nodeCrypto = require('crypto');
+const {spawn} = require('child_process');
 const {app, dialog} = require('electron');
 const AbstractWindow = require('./abstract');
 const ProjectRunningWindow = require('./project-running-window');
@@ -31,6 +32,54 @@ const TYPE_URL = 'url';
 const TYPE_SCRATCH = 'scratch';
 const TYPE_SAMPLE = 'sample';
 const TYPE_GIT_PROJECT = 'git-project';
+
+const PYTHON_WORKER_SOURCE = String.raw`
+import contextlib
+import io
+import json
+import sys
+import traceback
+
+namespace = {"__name__": "__main__"}
+worker_stdin = sys.stdin
+worker_stdout = sys.stdout
+worker_stderr = sys.stderr
+
+for line in worker_stdin:
+    try:
+        request = json.loads(line)
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        error_text = None
+        try:
+            sys.stdin = io.StringIO("")
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exec(compile(request["code"], "<aftercode>", "exec"), namespace)
+        except BaseException:
+            error_text = traceback.format_exc()
+        finally:
+            sys.stdin = worker_stdin
+            sys.stdout = worker_stdout
+            sys.stderr = worker_stderr
+        response = {
+            "success": error_text is None,
+            "error": error_text,
+            "stdout": stdout.getvalue(),
+            "stderr": stderr.getvalue()
+        }
+        worker_stdout.write(json.dumps(response) + "\n")
+        worker_stdout.flush()
+    except Exception:
+        worker_stdout.write(json.dumps({
+            "success": False,
+            "error": traceback.format_exc(),
+            "stdout": "",
+            "stderr": ""
+        }) + "\n")
+        worker_stdout.flush()
+`;
+
+const PYTHON_RUN_TIMEOUT = 15000;
 
 // possibly TODO: migrate to nitrobolt links..?
 
@@ -297,6 +346,11 @@ class EditorWindow extends ProjectRunningWindow {
     }
 
     this.openedProjectAt = Date.now();
+    this.pythonProcess = null;
+    this.pythonOutputBuffer = '';
+    this.pythonStderrBuffer = '';
+    this.pythonPendingRuns = [];
+    this.window.on('closed', () => this.stopPythonProcess());
 
     /**
      * @param {string} id
@@ -759,8 +813,135 @@ class EditorWindow extends ProjectRunningWindow {
       this.isInEditorFullScreen = !!isFullScreen;
     });
 
+    this.ipc.handle('run-python', (event, code) => this.runPython(code));
+
     this.loadURL('nb-editor://./gui/gui.html');
     this.show();
+  }
+
+  runPython (code) {
+    let pythonProcess;
+    try {
+      pythonProcess = this.startPythonProcess();
+    } catch (error) {
+      return Promise.resolve({
+        success: false,
+        error: error.message,
+        stdout: '',
+        stderr: ''
+      });
+    }
+
+    return new Promise(resolve => {
+      const pendingRun = {
+        resolve,
+        timeout: setTimeout(() => {
+          this.failPythonProcess(
+            pythonProcess,
+            `Python execution timed out after ${PYTHON_RUN_TIMEOUT / 1000} seconds.`,
+            true
+          );
+        }, PYTHON_RUN_TIMEOUT)
+      };
+      this.pythonPendingRuns.push(pendingRun);
+      try {
+        pythonProcess.stdin.write(`${JSON.stringify({code})}\n`, error => {
+          if (error) {
+            this.failPythonProcess(pythonProcess, error.message, true);
+          }
+        });
+      } catch (error) {
+        this.failPythonProcess(pythonProcess, error.message, true);
+      }
+    });
+  }
+
+  startPythonProcess () {
+    if (this.pythonProcess && this.pythonProcess.exitCode === null && !this.pythonProcess.killed) {
+      return this.pythonProcess;
+    }
+
+    const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
+    const pythonProcess = spawn(pythonCmd, ['-u', '-c', PYTHON_WORKER_SOURCE], {
+      env: Object.assign({}, process.env, {PYTHONIOENCODING: 'utf-8'}),
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    this.pythonProcess = pythonProcess;
+    this.pythonOutputBuffer = '';
+    this.pythonStderrBuffer = '';
+    pythonProcess.stdout.setEncoding('utf8');
+    pythonProcess.stderr.setEncoding('utf8');
+    pythonProcess.stdout.on('data', chunk => this.handlePythonOutput(pythonProcess, chunk));
+    pythonProcess.stderr.on('data', chunk => {
+      if (this.pythonProcess !== pythonProcess) return;
+      this.pythonStderrBuffer = (this.pythonStderrBuffer + chunk).slice(-4096);
+    });
+    pythonProcess.on('error', error => {
+      this.failPythonProcess(pythonProcess, error.message);
+    });
+    pythonProcess.on('close', (code, signal) => {
+      const details = this.pythonStderrBuffer.trim();
+      const reason = details || `Python process exited (code ${code}, signal ${signal || 'none'}).`;
+      this.failPythonProcess(pythonProcess, reason);
+    });
+    return pythonProcess;
+  }
+
+  handlePythonOutput (pythonProcess, chunk) {
+    if (this.pythonProcess !== pythonProcess) return;
+    this.pythonOutputBuffer += chunk;
+
+    let newlineIndex = this.pythonOutputBuffer.indexOf('\n');
+    while (newlineIndex !== -1) {
+      const line = this.pythonOutputBuffer.slice(0, newlineIndex);
+      this.pythonOutputBuffer = this.pythonOutputBuffer.slice(newlineIndex + 1);
+      const pendingRun = this.pythonPendingRuns.shift();
+      if (!pendingRun) {
+        console.error('Received unexpected output from the Python process.');
+        newlineIndex = this.pythonOutputBuffer.indexOf('\n');
+        continue;
+      }
+
+      clearTimeout(pendingRun.timeout);
+      try {
+        pendingRun.resolve(JSON.parse(line));
+      } catch (error) {
+        pendingRun.resolve({
+          success: false,
+          error: `Invalid response from Python: ${error.message}`,
+          stdout: '',
+          stderr: ''
+        });
+      }
+      newlineIndex = this.pythonOutputBuffer.indexOf('\n');
+    }
+  }
+
+  failPythonProcess (pythonProcess, message, terminate = false) {
+    if (this.pythonProcess !== pythonProcess) return;
+    this.pythonProcess = null;
+    this.pythonOutputBuffer = '';
+
+    const pendingRuns = this.pythonPendingRuns.splice(0);
+    for (const pendingRun of pendingRuns) {
+      clearTimeout(pendingRun.timeout);
+      pendingRun.resolve({
+        success: false,
+        error: message,
+        stdout: '',
+        stderr: ''
+      });
+    }
+
+    if (terminate && !pythonProcess.killed) {
+      pythonProcess.kill();
+    }
+  }
+
+  stopPythonProcess () {
+    if (this.pythonProcess) {
+      this.failPythonProcess(this.pythonProcess, 'Python stopped because the editor window was closed.', true);
+    }
   }
 
   async reload () {

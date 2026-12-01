@@ -33,7 +33,8 @@ exposeInMainWorld('EditorPreload', {
   setExportForPackager: (callback) => {
     exportForPackager = callback;
   },
-  setIsFullScreen: (isFullScreen) => ipcRenderer.invoke('set-is-full-screen', isFullScreen)
+  setIsFullScreen: (isFullScreen) => ipcRenderer.invoke('set-is-full-screen', isFullScreen),
+  runPython: (code) => ipcRenderer.invoke('run-python', code)
 });
 
 exposeInMainWorld('Git', {
